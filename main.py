@@ -9,7 +9,9 @@
   python main.py --clear-llm-cache / --clear-profile-cache
 """
 import argparse
+import shutil
 import sys
+import tempfile
 import time
 
 import config as config_mod
@@ -197,60 +199,71 @@ def main():
         import selfcheck
         sys.exit(0 if selfcheck.run() else 1)
 
-    try:
-        cfg = config_mod.Config(args.config)
-    except config_mod.DataMigrationError as exc:
-        print(t("console.error", err=exc), file=sys.stderr)
-        if not args.console:
-            try:
-                import tkinter as tk
-                from tkinter import messagebox
-                err_root = tk.Tk()
-                err_root.withdraw()
-                messagebox.showerror(t("app.migration_error_title"), str(exc))
-                err_root.destroy()
-            except Exception:
-                pass
-        sys.exit(1)
-    cache = CacheStore(cfg.cache_path)
-    if args.clear_llm_cache:
-        cache.clear_llm()
-        print(t("console.llm_cleared"))
-    if args.clear_profile_cache:
-        cache.clear_profiles()
-        print(t("console.profiles_cleared"))
-
-    api = build_api(cfg)
-    matcher = Matcher(cfg, cache, api=api)
-    voice_th = cfg.get("presence", "voice_threshold", default=0.05) or 0.05
-    osc = PresenceOSC(voice_threshold=voice_th)
-    presence_engine = PresenceEngine(cfg, osc, matcher=matcher, api=api, demo_mode=args.demo)
-
-    if args.demo:
+    demo_tmp_dir = None
+    if args.demo and not args.config:
         import demo
-        demo.setup(matcher, cfg, console=args.console, include_plugin_demo=True)
-        demo.setup_presence(presence_engine, osc, config=cfg, matcher=matcher, console=args.console)
+        demo_tmp_dir = tempfile.mkdtemp(prefix="vrc_social_demo_")
+        cfg = demo.create_showcase_config(demo_tmp_dir)
     else:
-        # log_dir 留空 = 自动搜索新版/旧版两个日志位置
-        log_dir = args.log_dir or cfg.get("log_dir", default="") or None
-        tailer = LogTailer(matcher.handle_log_event, log_dir=log_dir)
-        tailer.start()
-        osc.start()
-        if not args.console:
-            print(t("console.log_auto"))
-
-    if args.console:
-        run_console(matcher, presence_engine=presence_engine, osc=osc)
-        return
+        try:
+            cfg = config_mod.Config(args.config)
+        except config_mod.DataMigrationError as exc:
+            print(t("console.error", err=exc), file=sys.stderr)
+            if not args.console:
+                try:
+                    import tkinter as tk
+                    from tkinter import messagebox
+                    err_root = tk.Tk()
+                    err_root.withdraw()
+                    messagebox.showerror(t("app.migration_error_title"), str(exc))
+                    err_root.destroy()
+                except Exception:
+                    pass
+            sys.exit(1)
 
     try:
-        import tkinter  # noqa: F401
-    except ImportError:
-        print(t("console.no_tk"))
-        run_console(matcher, presence_engine=presence_engine, osc=osc)
-        return
+        cache = CacheStore(cfg.cache_path)
+        if args.clear_llm_cache:
+            cache.clear_llm()
+            print(t("console.llm_cleared"))
+        if args.clear_profile_cache:
+            cache.clear_profiles()
+            print(t("console.profiles_cleared"))
 
-    run_gui(cfg, cache, matcher, demo=args.demo, presence_engine=presence_engine, osc=osc)
+        api = build_api(cfg)
+        matcher = Matcher(cfg, cache, api=api)
+        voice_th = cfg.get("presence", "voice_threshold", default=0.05) or 0.05
+        osc = PresenceOSC(voice_threshold=voice_th)
+        presence_engine = PresenceEngine(cfg, osc, matcher=matcher, api=api, demo_mode=args.demo)
+
+        if args.demo:
+            import demo
+            demo.setup_showcase(matcher, cfg, console=args.console)
+            demo.setup_showcase_presence(presence_engine, osc, config=cfg, matcher=matcher, console=args.console)
+        else:
+            # log_dir 留空 = 自动搜索新版/旧版两个日志位置
+            log_dir = args.log_dir or cfg.get("log_dir", default="") or None
+            tailer = LogTailer(matcher.handle_log_event, log_dir=log_dir)
+            tailer.start()
+            osc.start()
+            if not args.console:
+                print(t("console.log_auto"))
+
+        if args.console:
+            run_console(matcher, presence_engine=presence_engine, osc=osc)
+            return
+
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            print(t("console.no_tk"))
+            run_console(matcher, presence_engine=presence_engine, osc=osc)
+            return
+
+        run_gui(cfg, cache, matcher, demo=args.demo, presence_engine=presence_engine, osc=osc)
+    finally:
+        if demo_tmp_dir:
+            shutil.rmtree(demo_tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

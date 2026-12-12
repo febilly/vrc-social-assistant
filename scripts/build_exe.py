@@ -84,6 +84,7 @@ def build_exe(root_dir=ROOT_DIR, clean=True):
 
     data_sep = ";" if os.name == "nt" else ":"
     locales_src = os.path.join(root_dir, "locales")
+    demo_assets_src = os.path.join(root_dir, "demo_assets")
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -112,6 +113,8 @@ def build_exe(root_dir=ROOT_DIR, clean=True):
         "--collect-data", "vrchat_oscquery",
         "--collect-submodules", "zeroconf",
     ]
+    if os.path.isdir(demo_assets_src):
+        cmd.extend(["--add-data", f"{demo_assets_src}{data_sep}demo_assets"])
     for mod in (
         "matplotlib", "numpy", "scipy", "pandas", "torch",
         "PySide6", "PyQt5", "PyQt6", "shiboken6", "pygame",
