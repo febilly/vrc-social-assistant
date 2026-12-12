@@ -820,6 +820,7 @@ class PresenceTab(_EngineRuleTab):
         self.sub_notebook.add(self.status_rules_frame, text=" %s " % t("tab.presence.rules"))
         self.sub_notebook.add(self.history_frame, text=" %s " % t("tab.presence.history"))
         self.sub_notebook.bind("<<NotebookTabChanged>>", lambda _e: self.flush_pending())
+        self.sub_notebook.enable_traversal()
 
         self._build_status_rules_tab()
         self._build_history_tab()
@@ -875,7 +876,9 @@ class PresenceTab(_EngineRuleTab):
 
         self._reload_status_tree()
         if self.status_tree.get_children():
-            self.status_tree.selection_set(self.status_tree.get_children()[0])
+            first_iid = self.status_tree.get_children()[0]
+            self.status_tree.selection_set(first_iid)
+            self.status_tree.focus(first_iid)
 
     def _status_tree_values(self, rule, active_id):
         is_active = rule.get("id") == active_id
@@ -1434,7 +1437,9 @@ class ReminderTab(_EngineRuleTab):
         self._reload_reminder_tree()
         self._update_summary()
         if self.reminder_tree.get_children():
-            self.reminder_tree.selection_set(self.reminder_tree.get_children()[0])
+            first_iid = self.reminder_tree.get_children()[0]
+            self.reminder_tree.selection_set(first_iid)
+            self.reminder_tree.focus(first_iid)
 
     def _reminder_tree_values(self, rule):
         r_rules = self.config.rules

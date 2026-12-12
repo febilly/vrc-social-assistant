@@ -4125,6 +4125,189 @@ def test_updates_steamvr_usage_and_scroll_ui():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_mainwindow_keyboard_navigation():
+    print("== 主界面键盘导航（Tab / 方向键 / 回车 / 焦点样式 / 自动滚动） ==")
+    import tkinter as tk
+    from tkinter import ttk
+    import theme
+    from main_window import MainWindow
+    from presence_osc import PresenceOSC
+    from presence_engine import PresenceEngine
+
+    tmpdir = tempfile.mkdtemp()
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root._disable_network_checks = True
+        root._disable_usage_tracking = True
+        try:
+            theme.init_scaling(root)
+            theme.apply_dark_style(root)
+            s = ttk.Style(root)
+
+            # 1. 焦点视觉样式均可见（不再与 BG 同色）
+            for st_name in ("TButton", "Tool.TButton", "TCheckbutton", "TRadiobutton",
+                            "TNotebook.Tab", "Treeview", "Horizontal.TScale"):
+                fc = s.lookup(st_name, "focuscolor")
+                check(f"{st_name} focuscolor 非背景色", fc != theme.BG and bool(fc), repr(fc))
+            check("TButton 聚焦边框高亮为 ACCENT",
+                  s.lookup("TButton", "bordercolor", state=["focus"]) == theme.ACCENT)
+            check("Treeview 聚焦边框高亮为 ACCENT",
+                  s.lookup("Treeview", "bordercolor", state=["focus"]) == theme.ACCENT)
+
+            cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"), initial_language="zh")
+            cfg.set([
+                {"id": "r_kw", "name": "KW", "type": "keyword", "enabled": True, "keywords": ["abc"], "mode": "any"},
+                {"id": "r_llm", "name": "AI", "type": "llm", "enabled": True, "prompt": "hello"},
+            ], "rules")
+            cache = CacheStore(":memory:")
+            m = Matcher(cfg, cache, api=None)
+            osc = PresenceOSC()
+            pe = PresenceEngine(cfg, osc, matcher=m, api=None, demo_mode=True)
+            win = MainWindow(root, cfg, m, apply_hooks=[], presence_engine=pe)
+            win.top.geometry("820x520+30000+30000")
+            root.update()
+
+            # 2. TButton 回车触发
+            clicked = {"n": 0}
+            test_btn = ttk.Button(win.top, text="TestBtn", command=lambda: clicked.__setitem__("n", clicked["n"] + 1))
+            test_btn.pack(side="top", before=win._content_area)
+            root.update()
+            test_btn.focus_set()
+            root.update()
+            test_btn.event_generate("<Return>")
+            root.update()
+            check("TButton 按回车可触发命令", clicked["n"] == 1, clicked["n"])
+            test_btn.destroy()
+
+            # 3. RuleEditor 颜色选择器与自定义 segmented 控件均可 Tab 聚焦且响应键盘
+            win.select_tab("radar")
+            win.radar_notebook.select(0)
+            root.update()
+
+            # 找到 color_frame（takefocus=1 且包含 18 个色块）
+            def find_widgets(parent, pred):
+                out = []
+                for c in parent.winfo_children():
+                    if pred(c):
+                        out.append(c)
+                    out.extend(find_widgets(c, pred))
+                return out
+
+            color_frames = find_widgets(
+                win.rule_editor,
+                lambda w: w.winfo_class() == "Frame" and len(w.winfo_children()) == len(theme.RULE_COLORS),
+            )
+            check("RuleEditor 颜色选择器已挂载", len(color_frames) == 1, len(color_frames))
+            if color_frames:
+                cf = color_frames[0]
+                check("颜色选择器可 Tab 聚焦", bool(int(root.tk.call("tk::FocusOK", str(cf)))))
+                cf.focus_set()
+                root.update()
+                cf.event_generate("<Right>")
+                cf.event_generate("<space>")
+                root.update()
+                r0 = cfg.rules[0]
+                check("颜色选择器支持方向键+空格选色", r0.get("color") == theme.RULE_COLORS[1], r0.get("color"))
+                cf.event_generate("<Delete>")
+                root.update()
+                check("颜色选择器支持 Delete 清除颜色", not cfg.rules[0].get("color"), cfg.rules[0].get("color"))
+
+            # 4. Text 控件 Tab 不卡死焦点（跳过到下一控件且不插入 \t）
+            win.rule_editor.tree.selection_set("r_llm")
+            win.rule_editor.tree.focus("r_llm")
+            win.rule_editor._on_select()
+            root.update()
+            texts = find_widgets(win.rule_editor, lambda w: w.winfo_class() == "Text")
+            check("AI 规则表单含 Text 控件", len(texts) == 1, len(texts))
+            if texts:
+                pt = texts[0]
+                pt.focus_set()
+                root.update()
+                before_txt = pt.get("1.0", "end-1c")
+                pt.event_generate("<Tab>")
+                root.update()
+                after_txt = pt.get("1.0", "end-1c")
+                check("Text 按 Tab 不插入制表符", before_txt == after_txt, repr(after_txt))
+                check("Text 按 Tab 移出焦点", win.top.focus_get() is not pt, str(win.top.focus_get()))
+
+            # 5. Ctrl+5 切换到通用设置；验证 segmented、alpha Scale 步进、version_label 聚焦与滚动跟随
+            win.top.event_generate("<Control-Key-5>")
+            root.update()
+            check("Ctrl+5 切换到通用设置页", win.notebook.select() == str(win.general_settings_tab))
+
+            seg = win.general_settings_tab._chip_lines_seg
+            check("segmented 控件可 Tab 聚焦", bool(int(root.tk.call("tk::FocusOK", str(seg)))))
+            seg.focus_set()
+            root.update()
+            old_lines = win.general_settings_tab._chip_lines_var.get()
+            seg.event_generate("<Right>")
+            root.update()
+            new_lines = win.general_settings_tab._chip_lines_var.get()
+            check("segmented 控件支持方向键切换", new_lines != old_lines, f"{old_lines} -> {new_lines}")
+
+            scales = find_widgets(win.general_settings_tab, lambda w: w.winfo_class() == "TScale")
+            check("通用设置含透明度滑块", len(scales) == 1, len(scales))
+            if scales:
+                sc = scales[0]
+                win.general_settings_tab.alpha_var.set(0.75)
+                sc.focus_set()
+                root.update()
+                sc.event_generate("<Right>")
+                root.update()
+                v_after = round(float(win.general_settings_tab.alpha_var.get()), 2)
+                check("透明度滑块右方向键精细步进 +0.05", v_after == 0.80, v_after)
+
+            ver_lbl = win.general_settings_tab.version_label
+            check("版本号 GitHub 链接可 Tab 聚焦", bool(int(root.tk.call("tk::FocusOK", str(ver_lbl)))))
+
+            # 6. ScrollableFrame 聚焦底部控件时自动滚动
+            sfs = find_widgets(win.general_settings_tab, lambda w: isinstance(w, theme.ScrollableFrame))
+            check("通用设置含 ScrollableFrame", len(sfs) >= 1, len(sfs))
+            if sfs:
+                sf = sfs[0]
+                sf.scroll_to_top()
+                root.update()
+                if sf.is_scrollable:
+                    ver_lbl.focus_set()
+                    root.update()
+                    f_after, _ = sf.canvas.yview()
+                    check("ScrollableFrame 聚焦底部控件自动向下滚动", f_after > 0.0, f_after)
+
+            # 7. 动态徽章与 Star 引导关闭按钮均可 Tab 聚焦
+            win._apply_available_update({"version": "9.9.9", "url": "https://example.com"})
+            win.show_star_prompt(show_already_starred=True, active_days=3)
+            root.update()
+            check("更新徽章可 Tab 聚焦",
+                  win.update_badge is not None and bool(int(root.tk.call("tk::FocusOK", str(win.update_badge)))))
+
+            # 8. Treeview 聚焦时自动初始化 focus 项
+            win.select_tab("profiles")
+            root.update()
+            ptree = win.profiles_tab.tree
+            if ptree.get_children():
+                ptree.focus("")
+                ptree.focus_set()
+                root.update()
+                check("Treeview 聚焦时自动设置活动项", bool(ptree.focus()), repr(ptree.focus()))
+
+            win.top.destroy()
+            cache.close()
+        finally:
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     from unittest.mock import patch
     import i18n
@@ -4164,6 +4347,7 @@ def run():
     test_multilang_ui_layout()
     test_version_and_release_tools()
     test_updates_steamvr_usage_and_scroll_ui()
+    test_mainwindow_keyboard_navigation()
     print("\n结果: %d 通过, %d 失败" % (PASS, FAIL))
     return FAIL == 0
 

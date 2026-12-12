@@ -141,9 +141,19 @@ _FlowFrame = theme.FlowFrame
 
 
 def segmented(parent, options, var, on_change=None):
-    """分段按钮（多选一）：比 ttk 单选框的选中态更醒目。options: [(文字, 值)]，var 为 StringVar。"""
-    seg = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
+    """分段按钮（多选一）：比 ttk 单选框的选中态更醒目，支持 Tab 聚焦与方向键/空格切换。"""
+    seg = tk.Frame(
+        parent,
+        bg=BORDER,
+        padx=1,
+        pady=1,
+        takefocus=1,
+        highlightthickness=1,
+        highlightbackground=BG,
+        highlightcolor=theme.ACCENT,
+    )
     buttons = []
+    values = [value for _, value in options]
 
     def paint():
         for b, value in buttons:
@@ -158,14 +168,41 @@ def segmented(parent, options, var, on_change=None):
         if on_change:
             on_change()
 
+    def step(delta):
+        if not values:
+            return "break"
+        cur = var.get()
+        try:
+            idx = values.index(cur)
+        except ValueError:
+            idx = 0
+        choose(values[(idx + delta) % len(values)])
+        return "break"
+
+    def choose_index(idx):
+        if values and 0 <= idx < len(values):
+            choose(values[idx])
+        return "break"
+
     for i, (text, value) in enumerate(options):
         b = tk.Label(seg, text=text, font=(theme.FONT, 9), cursor="hand2",
                      padx=theme.px(12), pady=theme.px(3))
         b.pack(side="left", padx=(0 if i == 0 else 1, 0))
-        b.bind("<Button-1>", lambda e, v=value: choose(v))
+        b.bind("<Button-1>", lambda e, v=value: (seg.focus_set(), choose(v)))
         b.bind("<Enter>", lambda e, w=b, v=value: var.get() != v and w.config(fg=FG))
         b.bind("<Leave>", lambda e: paint())
         buttons.append((b, value))
+
+    seg.bind("<Left>", lambda _e: step(-1))
+    seg.bind("<Up>", lambda _e: step(-1))
+    seg.bind("<Right>", lambda _e: step(1))
+    seg.bind("<Down>", lambda _e: step(1))
+    seg.bind("<Home>", lambda _e: choose_index(0))
+    seg.bind("<End>", lambda _e: choose_index(len(values) - 1))
+    seg.bind("<space>", lambda _e: step(1))
+    seg.bind("<Return>", lambda _e: step(1))
+    seg.bind("<KP_Enter>", lambda _e: step(1))
+
     paint()
     seg.repaint = paint
     return seg
@@ -444,6 +481,13 @@ class MainWindow:
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
         self.top.bind("<Destroy>", self._on_top_destroy, add="+")
         self.top.bind("<Unmap>", self._on_top_unmap, add="+")
+        theme.enable_keyboard_navigation(self.top)
+        for idx, tab_key in enumerate(("radar", "presence", "reminder", "profiles", "general"), start=1):
+            self.top.bind(
+                "<Control-Key-%d>" % idx,
+                lambda _e, k=tab_key: self._select_tab_and_focus(k),
+                add="+",
+            )
 
         self._build_ui()
         self._setup_db_lock_watch()
@@ -526,6 +570,8 @@ class MainWindow:
         self.notebook.add(self.profiles_tab, text=" %s " % t("tab.profiles"))
         self.notebook.add(self.general_settings_tab, text=" %s " % t("tab.general"))
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.notebook.enable_traversal()
+        self.radar_notebook.enable_traversal()
 
         # ---- 右上角语言选择器（顶层 Tab 行最右侧：新版本提示 + 线框地球图标 + 语言下拉框） ----
         self._build_language_bar()
@@ -656,6 +702,14 @@ class MainWindow:
         badge.bind("<Button-1>", lambda _e, u=url: self._open_external_url(u))
         badge.bind("<Enter>", lambda _e, b=badge: b.config(bg=badge_hover, fg=badge_fg_hover))
         badge.bind("<Leave>", lambda _e, b=badge: b.config(bg=badge_bg, fg=badge_fg))
+        theme.make_keyboard_activatable(
+            badge,
+            lambda u=url: self._open_external_url(u),
+            on_focus_in=lambda _e, b=badge: b.config(bg=badge_hover, fg=badge_fg_hover),
+            on_focus_out=lambda _e, b=badge: b.config(bg=badge_bg, fg=badge_fg),
+            highlight_color=theme.ACCENT,
+            unfocused_color="#3b5e85",
+        )
         theme.add_tooltip(badge, t("update.badge_tooltip", version=ver))
         self.update_badge = badge
         self.lang_bar.lift()
@@ -786,6 +840,14 @@ class MainWindow:
         close_lbl.bind("<Button-1>", lambda _e: self._dismiss_star_prompt())
         close_lbl.bind("<Enter>", lambda _e: close_lbl.config(fg=FG))
         close_lbl.bind("<Leave>", lambda _e: close_lbl.config(fg=FG_DIM))
+        theme.make_keyboard_activatable(
+            close_lbl,
+            self._dismiss_star_prompt,
+            on_focus_in=lambda _e: close_lbl.config(fg=FG),
+            on_focus_out=lambda _e: close_lbl.config(fg=FG_DIM),
+            highlight_color=theme.ACCENT,
+            unfocused_color=card_bg,
+        )
         theme.add_tooltip(close_lbl, t("star_prompt.close_tip"))
 
         btn_row = tk.Frame(card, bg=card_bg)
@@ -1070,6 +1132,15 @@ class MainWindow:
         if target is not None:
             self.notebook.select(target)
 
+    def _select_tab_and_focus(self, tab_name):
+        self.select_tab(tab_name)
+        if self.notebook is not None:
+            try:
+                self.notebook.focus_set()
+            except tk.TclError:
+                pass
+        return "break"
+
     def _flush_all_rule_editors(self):
         if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
             self.rule_editor._flush_wb()
@@ -1161,6 +1232,13 @@ class MainWindow:
             self.profiles_tab.refresh()
         if tab:
             self.select_tab(tab)
+        if self.notebook is not None:
+            try:
+                cur_focus = self.top.focus_get()
+                if cur_focus is None or cur_focus is self.top:
+                    self.notebook.focus_set()
+            except tk.TclError:
+                pass
 
     # ---- 缓存数据库占用检测与提示 ----
 
@@ -1460,7 +1538,9 @@ class RuleEditor(ttk.Frame):
 
         self._reload_tree()
         if self.tree.get_children():
-            self.tree.selection_set(self.tree.get_children()[0])
+            first_iid = self.tree.get_children()[0]
+            self.tree.selection_set(first_iid)
+            self.tree.focus(first_iid)
 
     def _on_destroy(self, event=None):
         if (event is None or event.widget is self) and self._wb_after:
@@ -1692,12 +1772,22 @@ class RuleEditor(ttk.Frame):
         name_entry = ttk.Entry(form, textvariable=name_var, width=16)
         name_entry.grid(row=row, column=1, sticky="we", pady=4)
 
-        # 标签颜色：色板放在名称与启用之间的空闲空间，选中色用于悬浮窗标签文字
+        # 标签颜色：色板放在名称与启用之间的空闲空间，选中色用于悬浮窗标签文字（单 Tab 停靠，左右键选色）
         color_selected = {"v": str(rule.get("color") or "")}
-        color_frame = ttk.Frame(form)
+        color_frame = tk.Frame(
+            form,
+            bg=BG,
+            takefocus=1,
+            highlightthickness=1,
+            highlightbackground=BG,
+            highlightcolor=theme.ACCENT,
+            padx=1,
+            pady=1,
+        )
         color_frame.grid(row=row, column=2, sticky="w", padx=(12, 0))
         swatches = []
-        for c in theme.RULE_COLORS:
+        swatch_focus = {"active": False, "idx": 0}
+        for idx_c, c in enumerate(theme.RULE_COLORS):
             sw = tk.Frame(color_frame, width=theme.px(14), height=theme.px(14),
                           background=c, highlightthickness=1,
                           highlightbackground=BORDER, highlightcolor=BORDER,
@@ -1705,20 +1795,82 @@ class RuleEditor(ttk.Frame):
             sw.pack(side="left", padx=theme.px(1))
             sw.pack_propagate(False)
             swatches.append((sw, c))
-            sw.bind("<Button-1>", lambda e, cc=c: pick(cc))
+            sw.bind("<Button-1>", lambda e, cc=c, i=idx_c: (color_frame.focus_set(), _pick_at(i, cc)))
         theme.add_tooltip(color_frame, t("rule_editor.tooltip.color"))
 
         def repaint_color():
-            for sw, c in swatches:
+            for i, (sw, c) in enumerate(swatches):
                 sel = color_selected["v"] == c
-                sw.configure(highlightthickness=theme.px(2) if sel else 1,
-                             highlightbackground=FG if sel else BORDER,
-                             highlightcolor=FG if sel else BORDER)
+                cur = swatch_focus["active"] and swatch_focus["idx"] == i
+                if cur:
+                    sw.configure(highlightthickness=theme.px(2),
+                                 highlightbackground=theme.ACCENT,
+                                 highlightcolor=theme.ACCENT)
+                elif sel:
+                    sw.configure(highlightthickness=theme.px(2),
+                                 highlightbackground=FG,
+                                 highlightcolor=FG)
+                else:
+                    sw.configure(highlightthickness=1,
+                                 highlightbackground=BORDER,
+                                 highlightcolor=BORDER)
 
         def pick(cc):
             color_selected["v"] = "" if color_selected["v"] == cc else cc
             repaint_color()
             flush_now()
+
+        def _pick_at(i, cc):
+            swatch_focus["idx"] = i
+            pick(cc)
+
+        def _color_focus_in(_e=None):
+            swatch_focus["active"] = True
+            cur_val = color_selected["v"]
+            if cur_val in theme.RULE_COLORS:
+                swatch_focus["idx"] = theme.RULE_COLORS.index(cur_val)
+            repaint_color()
+
+        def _color_focus_out(_e=None):
+            swatch_focus["active"] = False
+            repaint_color()
+
+        def _color_step(delta):
+            if not swatches:
+                return "break"
+            swatch_focus["idx"] = (swatch_focus["idx"] + delta) % len(swatches)
+            repaint_color()
+            return "break"
+
+        def _color_jump(idx):
+            if swatches and 0 <= idx < len(swatches):
+                swatch_focus["idx"] = idx
+                repaint_color()
+            return "break"
+
+        def _color_toggle(_e=None):
+            if swatches:
+                pick(swatches[swatch_focus["idx"]][1])
+            return "break"
+
+        def _color_clear(_e=None):
+            if color_selected["v"]:
+                color_selected["v"] = ""
+                repaint_color()
+                flush_now()
+            return "break"
+
+        color_frame.bind("<FocusIn>", _color_focus_in)
+        color_frame.bind("<FocusOut>", _color_focus_out)
+        color_frame.bind("<Left>", lambda _e: _color_step(-1))
+        color_frame.bind("<Right>", lambda _e: _color_step(1))
+        color_frame.bind("<Home>", lambda _e: _color_jump(0))
+        color_frame.bind("<End>", lambda _e: _color_jump(len(swatches) - 1))
+        color_frame.bind("<space>", _color_toggle)
+        color_frame.bind("<Return>", _color_toggle)
+        color_frame.bind("<KP_Enter>", _color_toggle)
+        color_frame.bind("<Delete>", _color_clear)
+        color_frame.bind("<BackSpace>", _color_clear)
 
         repaint_color()
 
@@ -1786,6 +1938,8 @@ class RuleEditor(ttk.Frame):
             btn(kw_tools, t("common.remove_selected"), del_kw).pack(fill="x", pady=(4, 0))
             new_kw_entry.bind("<Return>", add_kw)
             kw_listbox.bind("<Double-Button-1>", del_kw)
+            kw_listbox.bind("<Delete>", del_kw)
+            kw_listbox.bind("<BackSpace>", del_kw)
             theme.add_tooltip(new_kw_entry, t("rule_editor.tooltip.new_kw"))
             theme.add_tooltip(kw_listbox, t("rule_editor.tooltip.kw_list"))
             row += 1
@@ -1910,6 +2064,8 @@ class RuleEditor(ttk.Frame):
             btn(tools, t("common.search_add"), search_add).pack(fill="x", pady=(6, 0))
             btn(tools, t("common.remove_selected"), del_user).pack(fill="x", pady=(4, 0))
             users_listbox.bind("<Double-Button-1>", del_user)
+            users_listbox.bind("<Delete>", del_user)
+            users_listbox.bind("<BackSpace>", del_user)
             theme.add_tooltip(users_listbox, t("rule_editor.tooltip.user_list"))
             row += 1
         elif rule.get("type") == MUTUAL:
@@ -2015,6 +2171,8 @@ class RuleEditor(ttk.Frame):
             btn(tools, t("common.search_add"), search_add_m).pack(fill="x", pady=(4, 0))
             btn(tools, t("common.remove_selected"), del_m_user).pack(fill="x", pady=(4, 0))
             m_listbox.bind("<Double-Button-1>", del_m_user)
+            m_listbox.bind("<Delete>", del_m_user)
+            m_listbox.bind("<BackSpace>", del_m_user)
             theme.add_tooltip(m_listbox, t("rule_editor.tooltip.user_list"))
 
             priv_lbl = ttk.Label(users_frame, text=t("rule_editor.mutual.privacy_note"),
@@ -2180,7 +2338,11 @@ class RuleEditor(ttk.Frame):
             btn(mid_btns, t("rule_editor.lang.remove_btn"), remove_selected_langs).pack(fill="x")
 
             avail_listbox.bind("<Double-Button-1>", add_selected_langs)
+            avail_listbox.bind("<Return>", add_selected_langs)
+            avail_listbox.bind("<KP_Enter>", add_selected_langs)
             sel_listbox.bind("<Double-Button-1>", remove_selected_langs)
+            sel_listbox.bind("<Delete>", remove_selected_langs)
+            sel_listbox.bind("<BackSpace>", remove_selected_langs)
             theme.add_tooltip(avail_listbox, t("rule_editor.lang.avail_tip"))
             theme.add_tooltip(sel_listbox, t("rule_editor.lang.sel_tip"))
             search_var.trace_add("write", render_lang_lists)
@@ -2905,6 +3067,29 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.alpha_var = tk.DoubleVar(value=alpha)
         scale = ttk.Scale(box, from_=0.5, to=1.0, variable=self.alpha_var, orient="horizontal")
         scale.grid(row=0, column=1, sticky="we", pady=3)
+
+        def _step_alpha(delta):
+            try:
+                cur = float(self.alpha_var.get())
+            except (tk.TclError, ValueError):
+                cur = 0.9
+            nxt = round(max(0.5, min(1.0, cur + delta)), 2)
+            self.alpha_var.set(nxt)
+            return "break"
+
+        def _set_alpha(val):
+            self.alpha_var.set(val)
+            return "break"
+
+        scale.bind("<Left>", lambda _e: _step_alpha(-0.05))
+        scale.bind("<Down>", lambda _e: _step_alpha(-0.05))
+        scale.bind("<Right>", lambda _e: _step_alpha(0.05))
+        scale.bind("<Up>", lambda _e: _step_alpha(0.05))
+        scale.bind("<Prior>", lambda _e: _step_alpha(-0.10))
+        scale.bind("<Next>", lambda _e: _step_alpha(0.10))
+        scale.bind("<Home>", lambda _e: _set_alpha(0.5))
+        scale.bind("<End>", lambda _e: _set_alpha(1.0))
+
         self.alpha_label = ttk.Label(box, text="%d%%" % round(alpha * 100))
         self.alpha_label.grid(row=0, column=2, padx=(8, 0))
         self.alpha_var.trace_add("write", lambda *_: self._on_alpha())
@@ -3055,6 +3240,14 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.version_label.bind(
             "<Leave>",
             lambda _e: self.version_label.config(fg=FG_DIM, font=normal_font),
+        )
+        theme.make_keyboard_activatable(
+            self.version_label,
+            lambda: MainWindow._open_external_url(GITHUB_REPO_URL),
+            on_focus_in=lambda _e: self.version_label.config(fg=theme.LINK, font=hover_font),
+            on_focus_out=lambda _e: self.version_label.config(fg=FG_DIM, font=normal_font),
+            highlight_color=theme.ACCENT,
+            unfocused_color=BG,
         )
         theme.add_tooltip(self.version_label, t("settings.general.github_tooltip"))
         self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel", justify="left")
@@ -3503,6 +3696,8 @@ class ProfilesTab(ttk.Frame):
 
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-Button-1>", lambda e: self._on_activate())
+        self.tree.bind("<Return>", lambda e: self._on_activate())
+        self.tree.bind("<KP_Enter>", lambda e: self._on_activate())
 
         # ---- 选中配置规则预览 ----
         preview_box = ttk.LabelFrame(self, text=t("profiles.preview_frame"), padding=8)

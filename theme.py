@@ -230,9 +230,11 @@ def _install_indicators(root, style):
             for name, checked, line, mark in (
                 ("off", False, _IND_LINE, _IND_MARK),
                 ("off_hover", False, _IND_LINE_HOVER, _IND_MARK),
+                ("off_focus", False, ACCENT, _IND_MARK),
                 ("off_disabled", False, _IND_LINE_DISABLED, _IND_MARK_DISABLED),
                 ("on", True, _IND_LINE, _IND_MARK),
                 ("on_hover", True, _IND_LINE_HOVER, _IND_MARK),
+                ("on_focus", True, ACCENT, _IND_MARK),
                 ("on_disabled", True, _IND_LINE_DISABLED, _IND_MARK_DISABLED),
             ):
                 images[(kind, name)] = ImageTk.PhotoImage(
@@ -247,6 +249,8 @@ def _install_indicators(root, style):
                 element, "image", img("off"),
                 ("selected", "disabled", img("on_disabled")),
                 ("disabled", img("off_disabled")),
+                ("selected", "focus", img("on_focus")),
+                ("focus", img("off_focus")),
                 ("selected", "active", img("on_hover")),
                 ("selected", img("on")),
                 ("active", img("off_hover")),
@@ -382,12 +386,14 @@ def apply_dark_style(root):
         ("*Listbox.selectForeground", FG),
         ("*Listbox.relief", "flat"),
         ("*Listbox.highlightBackground", BORDER),
-        ("*Listbox.highlightColor", BORDER),
+        ("*Listbox.highlightColor", ACCENT),
         ("*Text.background", BG_INPUT),
         ("*Text.foreground", FG),
         ("*Text.insertBackground", FG),
         ("*Text.selectBackground", "#34435c"),
         ("*Text.selectForeground", FG),
+        ("*Text.highlightBackground", BORDER),
+        ("*Text.highlightColor", ACCENT),
         ("*Entry.background", BG_INPUT),
         ("*Entry.foreground", FG),
         ("*Entry.insertBackground", FG),
@@ -409,23 +415,39 @@ def apply_dark_style(root):
 
     style.configure(".", background=BG, foreground=FG, bordercolor=BORDER,
                     lightcolor=BG, darkcolor=BG, troughcolor=BG_ALT,
-                    focuscolor=BG, selectbackground="#3b5a7a", selectforeground=FG,
+                    focuscolor=ACCENT, selectbackground="#3b5a7a", selectforeground=FG,
                     font=(FONT, 9))
     style.configure("TFrame", background=BG)
     style.configure("TLabel", background=BG, foreground=FG)
     style.configure("Dim.TLabel", background=BG, foreground=FG_DIM)
     style.configure("Head.TLabel", background=BG, foreground=FG, font=(FONT, 10, "bold"))
 
-    style.configure("TButton", background=BG_CARD, foreground=FG, borderwidth=0,
-                    padding=(px(10), px(4)), relief="flat")
-    style.map("TButton", background=[("active", BG_HOVER), ("disabled", BG_ALT)],
-              foreground=[("disabled", FG_DIM)])
-    style.configure("Tool.TButton", background=BG_CARD, foreground=FG, borderwidth=0,
-                    padding=(px(7), px(3)), relief="flat", font=(FONT, 9))
-    style.map("Tool.TButton", background=[("active", BG_HOVER), ("disabled", BG_ALT)],
-              foreground=[("disabled", FG_DIM)])
-    style.configure("Accent.TButton", background="#2d5a9e", foreground="#ffffff")
-    style.map("Accent.TButton", background=[("active", "#3a6cbb"), ("disabled", BG_CARD)])
+    style.configure("TButton", background=BG_CARD, foreground=FG, borderwidth=1,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    focuscolor=ACCENT, padding=(px(10), px(4)), relief="flat")
+    style.map("TButton",
+              background=[("active", BG_HOVER), ("disabled", BG_ALT)],
+              foreground=[("disabled", FG_DIM)],
+              bordercolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)],
+              lightcolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)],
+              darkcolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)])
+    style.configure("Tool.TButton", background=BG_CARD, foreground=FG, borderwidth=1,
+                    bordercolor=BG_CARD, lightcolor=BG_CARD, darkcolor=BG_CARD,
+                    focuscolor=ACCENT, padding=(px(7), px(3)), relief="flat", font=(FONT, 9))
+    style.map("Tool.TButton",
+              background=[("active", BG_HOVER), ("disabled", BG_ALT)],
+              foreground=[("disabled", FG_DIM)],
+              bordercolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)],
+              lightcolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)],
+              darkcolor=[("focus", ACCENT), ("active", BG_HOVER), ("disabled", BG_ALT)])
+    style.configure("Accent.TButton", background="#2d5a9e", foreground="#ffffff", borderwidth=1,
+                    bordercolor="#2d5a9e", lightcolor="#2d5a9e", darkcolor="#2d5a9e",
+                    focuscolor="#ffffff")
+    style.map("Accent.TButton",
+              background=[("active", "#3a6cbb"), ("disabled", BG_CARD)],
+              bordercolor=[("focus", "#99c8ff"), ("active", "#3a6cbb"), ("disabled", BG_CARD)],
+              lightcolor=[("focus", "#99c8ff"), ("active", "#3a6cbb"), ("disabled", BG_CARD)],
+              darkcolor=[("focus", "#99c8ff"), ("active", "#3a6cbb"), ("disabled", BG_CARD)])
 
     style.configure("TEntry", fieldbackground=BG_INPUT, foreground=FG,
                     insertcolor=FG, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
@@ -433,7 +455,8 @@ def apply_dark_style(root):
     style.map("TEntry",
               fieldbackground=[("readonly", BG_ALT), ("disabled", BG_ALT)],
               foreground=[("readonly", FG), ("disabled", FG_DIM)],
-              bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
+              bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
+              darkcolor=[("focus", ACCENT)])
     style.configure("TText", background=BG_INPUT, foreground=FG)
 
     # 下拉选择框（深色背景、暗色输入底色、只读状态与弹出列表完全适配）
@@ -458,6 +481,7 @@ def apply_dark_style(root):
               arrowcolor=[("disabled", FG_DIM)],
               bordercolor=[("focus", ACCENT)],
               lightcolor=[("focus", ACCENT)],
+              darkcolor=[("focus", ACCENT)],
               selectbackground=[("readonly", BG_INPUT)],
               selectforeground=[("readonly", FG)])
 
@@ -480,36 +504,43 @@ def apply_dark_style(root):
               foreground=[("disabled", FG_DIM)],
               arrowcolor=[("disabled", FG_DIM)],
               bordercolor=[("focus", ACCENT)],
-              lightcolor=[("focus", ACCENT)])
+              lightcolor=[("focus", ACCENT)],
+              darkcolor=[("focus", ACCENT)])
     _install_spinbox_arrows(root, style)
 
-    style.configure("TCheckbutton", background=BG, foreground=FG, focuscolor=BG)
+    style.configure("TCheckbutton", background=BG, foreground=FG, focuscolor=ACCENT)
     style.map("TCheckbutton", background=[("active", BG)],
               foreground=[("disabled", FG_DIM)])
-    style.configure("TRadiobutton", background=BG, foreground=FG, focuscolor=BG)
+    style.configure("TRadiobutton", background=BG, foreground=FG, focuscolor=ACCENT)
     style.map("TRadiobutton", background=[("active", BG)],
               foreground=[("disabled", FG_DIM)])
     _install_indicators(root, style)
 
     style.configure("Treeview", background=BG_ALT, fieldbackground=BG_ALT,
-                    foreground=FG, borderwidth=0, rowheight=px(26))
+                    foreground=FG, borderwidth=1, bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, focuscolor=ACCENT,
+                    rowheight=px(26))
     style.configure("Treeview.Heading", background=BG_CARD, foreground=FG_DIM,
                     borderwidth=0, padding=(px(4), px(3)))
     style.map("Treeview", background=[("selected", "#34435c")],
               foreground=[("selected", FG)],
-              fieldbackground=[("disabled", BG_ALT)])
+              fieldbackground=[("disabled", BG_ALT)],
+              bordercolor=[("focus", ACCENT)],
+              lightcolor=[("focus", ACCENT)],
+              darkcolor=[("focus", ACCENT)])
 
     style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(px(6), px(6), px(6), 0))
     # 未选中标签：与页面同色的扁平暗灰；选中标签：更亮、更大、无描边 —— 明确区分
     style.configure("TNotebook.Tab", background=BG, foreground=FG_DIM,
                     padding=(px(12), px(5)), borderwidth=0,
-                    lightcolor=BG, darkcolor=BG, bordercolor=BG)
+                    lightcolor=BG, darkcolor=BG, bordercolor=BG,
+                    focuscolor=ACCENT)
     style.map("TNotebook.Tab",
               background=[("selected", BG_HOVER)],
               foreground=[("selected", FG)],
-              lightcolor=[("selected", BG_HOVER)],
-              darkcolor=[("selected", BG_HOVER)],
-              bordercolor=[("selected", BG_HOVER)],
+              lightcolor=[("selected", "focus", ACCENT), ("selected", BG_HOVER)],
+              darkcolor=[("selected", "focus", ACCENT), ("selected", BG_HOVER)],
+              bordercolor=[("selected", "focus", ACCENT), ("selected", BG_HOVER)],
               padding=[("selected", (px(16), px(7)))],
               expand=[("selected", (px(1), px(1), px(1), 0))])
 
@@ -518,7 +549,12 @@ def apply_dark_style(root):
     style.configure("TSeparator", background=BORDER)
     style.configure("Horizontal.TScale", background=BG, troughcolor=BG_ALT,
                     bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT,
+                    focuscolor=ACCENT,
                     sliderlength=px(20), arrowsize=px(14), gripcount=0)
+    style.map("Horizontal.TScale",
+              bordercolor=[("focus", ACCENT)],
+              lightcolor=[("focus", "#7bb8ff")],
+              darkcolor=[("focus", "#7bb8ff")])
     style.layout("Vertical.TScrollbar", [
         ("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
             ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
@@ -1094,6 +1130,34 @@ class ScrollableFrame(ttk.Frame):
         except tk.TclError:
             pass
 
+    def scroll_to_widget(self, widget, margin=16):
+        """滚动视口使位于 self.inner 内的目标控件完整可见（键盘 Tab 导航时自动跟随）。"""
+        if not self._scrollable or self._content_h <= self._view_h or widget is None:
+            return
+        try:
+            if not self.winfo_exists() or not self.canvas.winfo_exists() or not self.inner.winfo_exists():
+                return
+            if not widget.winfo_exists() or not widget.winfo_ismapped():
+                return
+            wy = widget.winfo_rooty() - self.inner.winfo_rooty()
+            wh = max(1, widget.winfo_height())
+            first, last = self.canvas.yview()
+            view_top = first * self._content_h
+            view_bot = last * self._content_h
+            pad = px(margin)
+            if wy - pad < view_top:
+                new_top = max(0.0, wy - pad)
+            elif wy + wh + pad > view_bot:
+                new_top = max(0.0, wy + wh + pad - self._view_h)
+            else:
+                return
+            frac = max(0.0, min(self._max_top_frac(), float(new_top) / float(self._content_h)))
+            self.canvas.yview_moveto(frac)
+            f, l = self.canvas.yview()
+            self.scrollbar.set(f, l)
+        except tk.TclError:
+            pass
+
     def _on_map(self, _event=None):
         self._last_layout = None
         self.sync()
@@ -1152,6 +1216,192 @@ class ScrollableFrame(ttk.Frame):
                 self.scrollbar.set(f, l)
         except tk.TclError:
             pass
+
+
+def make_keyboard_activatable(
+    widget,
+    command,
+    on_focus_in=None,
+    on_focus_out=None,
+    highlight_color=ACCENT,
+    unfocused_color=None,
+):
+    """让自定义可点击控件（如 Label 链接/徽章/关闭图标）支持 Tab 聚焦与回车/空格激活。"""
+    try:
+        cfg = {"takefocus": 1, "highlightthickness": 1, "highlightcolor": highlight_color}
+        if unfocused_color is not None:
+            cfg["highlightbackground"] = unfocused_color
+        widget.configure(**cfg)
+    except tk.TclError:
+        pass
+
+    def _activate(_event=None):
+        if callable(command):
+            command()
+        return "break"
+
+    widget.bind("<Return>", _activate, add="+")
+    widget.bind("<KP_Enter>", _activate, add="+")
+    widget.bind("<space>", _activate, add="+")
+    if callable(on_focus_in):
+        widget.bind("<FocusIn>", lambda e: on_focus_in(e), add="+")
+    if callable(on_focus_out):
+        widget.bind("<FocusOut>", lambda e: on_focus_out(e), add="+")
+    return widget
+
+
+def _install_keyboard_class_bindings(root):
+    """在 Tk root 上安装一次控件类级别的键盘导航增强绑定。"""
+    if root is None or getattr(root, "_vrc_kb_class_installed", False):
+        return
+    root._vrc_kb_class_installed = True
+
+    # 1. TButton: 回车键与空格键同样触发按钮
+    def _btn_return(event):
+        w = event.widget
+        try:
+            if "disabled" not in w.state():
+                w.invoke()
+                return "break"
+        except tk.TclError:
+            pass
+
+    root.bind_class("TButton", "<Return>", _btn_return, add="+")
+    root.bind_class("TButton", "<KP_Enter>", _btn_return, add="+")
+
+    # 2. TCombobox: 只读下拉框按空格展开选项列表
+    def _combo_space(event):
+        w = event.widget
+        try:
+            st = w.state()
+            if "readonly" in st and "disabled" not in st:
+                w.tk.call("ttk::combobox::Post", str(w))
+                return "break"
+        except tk.TclError:
+            pass
+
+    root.bind_class("TCombobox", "<Key-space>", _combo_space, add="+")
+
+    # 3. Treeview: 聚焦时确保有活动项以支持上下键；selectmode="none" 时支持方向键/翻页键滚动
+    def _tree_ensure_focus(w):
+        try:
+            if str(w.cget("selectmode")) == "none":
+                return False
+            cur = w.focus()
+            if cur and w.exists(cur):
+                return True
+            sel = w.selection()
+            target = sel[0] if sel else ""
+            if not target:
+                children = w.get_children()
+                if children:
+                    target = children[0]
+            if target:
+                w.focus(target)
+                if not sel:
+                    w.selection_set(target)
+                w.see(target)
+                return True
+        except tk.TclError:
+            pass
+        return False
+
+    def _tree_focus_in(event):
+        _tree_ensure_focus(event.widget)
+
+    def _tree_scroll_key(event, delta, unit):
+        w = event.widget
+        try:
+            if str(w.cget("selectmode")) != "none":
+                _tree_ensure_focus(w)
+                return None
+            if unit == "moveto":
+                w.yview_moveto(delta)
+            else:
+                w.yview_scroll(delta, unit)
+            return "break"
+        except tk.TclError:
+            pass
+
+    root.bind_class("Treeview", "<FocusIn>", _tree_focus_in, add="+")
+    root.bind_class("Treeview", "<Key-Up>", lambda e: _tree_scroll_key(e, -1, "units"), add="+")
+    root.bind_class("Treeview", "<Key-Down>", lambda e: _tree_scroll_key(e, 1, "units"), add="+")
+    root.bind_class("Treeview", "<Key-Prior>", lambda e: _tree_scroll_key(e, -1, "pages"), add="+")
+    root.bind_class("Treeview", "<Key-Next>", lambda e: _tree_scroll_key(e, 1, "pages"), add="+")
+    root.bind_class("Treeview", "<Key-Home>", lambda e: _tree_scroll_key(e, 0.0, "moveto"), add="+")
+    root.bind_class("Treeview", "<Key-End>", lambda e: _tree_scroll_key(e, 1.0, "moveto"), add="+")
+
+    # 4. Listbox: Tab 聚焦时自动激活并选中首项（若尚无选中）
+    def _listbox_focus_in(event):
+        w = event.widget
+        try:
+            if str(w.cget("state")) == "disabled":
+                return
+            if w.size() > 0 and not w.curselection():
+                w.selection_set(0)
+                w.activate(0)
+                w.see(0)
+        except tk.TclError:
+            pass
+
+    root.bind_class("Listbox", "<FocusIn>", _listbox_focus_in, add="+")
+
+    # 5. Text: Tab / Shift+Tab 跳出文本框而不是插入制表符卡死焦点
+    def _text_tab_next(event):
+        w = event.widget
+        try:
+            nxt = w.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _text_tab_prev(event):
+        w = event.widget
+        try:
+            prv = w.tk_focusPrev()
+            if prv is not None:
+                prv.focus_set()
+        except tk.TclError:
+            pass
+        return "break"
+
+    root.bind_class("Text", "<Tab>", _text_tab_next)
+    root.bind_class("Text", "<Shift-Tab>", _text_tab_prev)
+    try:
+        root.bind_class("Text", "<ISO_Left_Tab>", _text_tab_prev)
+    except tk.TclError:
+        pass
+
+
+def enable_keyboard_navigation(top):
+    """在顶层窗口上启用完整的键盘导航支持（Tab 顺序、焦点自动滚动、标准控件快捷键）。"""
+    if top is None:
+        return
+    try:
+        root = top._root()
+    except Exception:
+        root = tk._default_root
+    _install_keyboard_class_bindings(root)
+
+    if getattr(top, "_vrc_kb_nav_installed", False):
+        return
+    top._vrc_kb_nav_installed = True
+
+    def _on_focus_in(event):
+        target = event.widget
+        if target is None or target is top:
+            return
+        w = getattr(target, "master", None)
+        while w is not None:
+            if isinstance(w, ScrollableFrame):
+                w.scroll_to_widget(target)
+            if w is top:
+                break
+            w = getattr(w, "master", None)
+
+    top.bind("<FocusIn>", _on_focus_in, add="+")
 
 
 def _win32_top_hwnd(win):
