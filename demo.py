@@ -174,6 +174,10 @@ class FakeLLM(LLMMatcher):
     def configured(self):
         return True
 
+    @property
+    def api_type(self):
+        return "openai_chat"
+
     def _match_chunk_with_fallback(self, rule, chunk):
         time.sleep(0.6)
         results = {}
@@ -558,6 +562,10 @@ class ShowcaseLLM(LLMMatcher):
     @property
     def configured(self):
         return True
+
+    @property
+    def api_type(self):
+        return "openai_chat"
 
     def _match_chunk_with_fallback(self, rule, chunk):
         hit_map = {p["id"]: p.get("_llm_hit", (False, "")) for p in SHOWCASE_PROFILES}

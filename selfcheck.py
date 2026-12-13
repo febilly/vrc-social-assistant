@@ -4308,6 +4308,407 @@ def test_mainwindow_keyboard_navigation():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_decision_apis_and_bio_length():
+    print("== 决策模型 API（OpenAI Decisions / TypeSafe System One）与简介字数预筛 ==")
+    import json as json_mod
+    from unittest.mock import patch
+    import tkinter as tk
+    import theme
+    import llm_matcher
+    from llm_matcher import (
+        LLMMatcher, API_OPENAI_CHAT, API_OPENAI_DECISIONS, API_TYPESAFE_SYSTEMONE,
+        resolve_endpoint, passes_bio_length, test_ai_connection,
+    )
+    from main_window import MainWindow, rule_summary
+    from presence_osc import PresenceOSC
+    from presence_engine import PresenceEngine
+
+    # 1. 有效字数统计与 Rule.min_bio_length 序列化
+    check("有效字数忽略空白与换行", rules_mod.bio_effective_length("  hi \n\t  world  ") == 7)
+    check("有效字数支持中文", rules_mod.bio_effective_length("喜欢 摄影\n和游戏") == 7)
+    r_len = Rule.from_dict({"id": "r1", "name": "长简介", "type": "llm", "prompt": "测试", "min_bio_length": 20})
+    r_len0 = Rule.from_dict({"id": "r1", "name": "长简介", "type": "llm", "prompt": "测试", "min_bio_length": 0})
+    r_neg = Rule.from_dict({"id": "r2", "name": "负值", "type": "llm", "prompt": "测试", "min_bio_length": -5})
+    check("Rule.min_bio_length 正常解析", r_len.min_bio_length == 20)
+    check("Rule.min_bio_length 负值钳制为 0", r_neg.min_bio_length == 0)
+    check("Rule.to_dict 包含 min_bio_length", r_len.to_dict().get("min_bio_length") == 20)
+    check("调整 min_bio_length 不破坏 LLM 缓存哈希", rules_mod.rule_hash(r_len) == rules_mod.rule_hash(r_len0))
+    check("不同 min_bio_length 的 rule_signature 区分", rules_mod.rule_signature(r_len) != rules_mod.rule_signature(r_len0))
+    loaded, skipped = rules_mod.load_rules_payload(rules_mod.rules_payload([r_len.to_dict()]))
+    check("导入导出保留 min_bio_length", skipped == 0 and len(loaded) == 1 and loaded[0].min_bio_length == 20)
+    check("passes_bio_length 短简介跳过", not passes_bio_length(r_len, {"bio": "hi   \n\n  there"}))
+    check("passes_bio_length 长简介通过", passes_bio_length(r_len, {"bio": "我是一个喜欢摄影、独立游戏和深夜聊天的普通玩家，欢迎随时搭话！"}))
+
+    # 2. 默认示例规则包含有意义的自我介绍（四语齐全）
+    for lang in ("en", "zh", "ja", "ko"):
+        ex_rules = config_mod.default_example_rules(lang=lang)
+        mb = next((r for r in ex_rules if r.get("id") == "example-meaningful-bio"), None)
+        check(
+            "[%s] 默认规则含 example-meaningful-bio (min_bio_length=30, disabled)" % lang,
+            mb is not None
+            and mb.get("type") == "llm"
+            and mb.get("min_bio_length") == 30
+            and mb.get("enabled") is False
+            and bool(mb.get("name"))
+            and bool(mb.get("prompt")),
+            repr(mb),
+        )
+
+    # 3. 端点路径归一化（不重复拼接后缀）
+    check("resolve_endpoint Chat", resolve_endpoint("https://api.openai.com/v1", "/chat/completions") == "https://api.openai.com/v1/chat/completions")
+    check("resolve_endpoint Chat 不重复", resolve_endpoint("https://api.openai.com/v1/chat/completions", "/chat/completions") == "https://api.openai.com/v1/chat/completions")
+    check("resolve_endpoint Decisions", resolve_endpoint("https://api.openai.com/v1/", "/decisions") == "https://api.openai.com/v1/decisions")
+    check("resolve_endpoint Decisions 不重复", resolve_endpoint("https://api.openai.com/v1/decisions", "/decisions") == "https://api.openai.com/v1/decisions")
+    check("resolve_endpoint System One", resolve_endpoint("https://api.typesafe.ai/v1", "/systemone") == "https://api.typesafe.ai/v1/systemone")
+    check("resolve_endpoint System One 不重复", resolve_endpoint("https://api.typesafe.ai/v1/systemone", "/systemone") == "https://api.typesafe.ai/v1/systemone")
+    check("resolve_endpoint OpenRouter Decisions 兼容 System One 协议",
+          resolve_endpoint("https://openrouter.ai/api/alpha/decisions", "/systemone", alt_suffixes=("/decisions",))
+          == "https://openrouter.ai/api/alpha/decisions")
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json_mod.dumps(payload, ensure_ascii=False)
+
+        def json(self):
+            return self._payload
+
+    tmpdir = tempfile.mkdtemp(prefix="vrc_decision_test_")
+    try:
+        cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"), initial_language="zh")
+        cfg.set("sk-test-key", "llm", "api_key")
+        cache = CacheStore(":memory:")
+        lm = LLMMatcher(cfg, cache)
+
+        users = [
+            {
+                "user_id": "usr_short",
+                "displayName": "ShortUser",
+                "bio": "hi   \n\n  123",
+                "bioLinks": [],
+            },
+            {
+                "user_id": "usr_long",
+                "displayName": "LongUser",
+                "bio": "平时喜欢拍照片、做 VRChat 地图和玩独立游戏，周末晚上常在酒馆聊天，欢迎来认识新朋友！",
+                "bioLinks": ["https://example.com/long"],
+            },
+        ]
+
+        # 4. OpenAI Chat + min_bio_length：短简介本地跳过，仅长简介发给接口
+        cfg.set(API_OPENAI_CHAT, "llm", "api_type")
+        chat_calls = []
+
+        def fake_chat_post(url, headers=None, json=None, timeout=None):
+            chat_calls.append((url, json))
+            return FakeResp(200, {
+                "choices": [{
+                    "message": {
+                        "content": '{"results": [{"id": "usr_long", "match": true, "reason": "写了详细爱好"}]}'
+                    }
+                }]
+            })
+
+        rule_intro = Rule.from_dict({
+            "id": "r_intro", "name": "认真介绍", "type": "llm",
+            "prompt": "是否写了有意义的自我介绍", "min_bio_length": 20,
+        })
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_chat_post):
+            res_chat = lm.match_rule(rule_intro, users)
+        check("Chat 模式只请求 1 次", len(chat_calls) == 1, len(chat_calls))
+        check("Chat 请求体不含短简介用户", "usr_short" not in str(chat_calls[0][1]) and "usr_long" in str(chat_calls[0][1]))
+        check("Chat 短简介本地直接不命中", res_chat["usr_short"]["match"] is False)
+        check("Chat 长简介正常命中", res_chat["usr_long"]["match"] is True)
+
+        # 5. OpenAI Decisions API：payload 结构、阈值、动态改阈值复用缓存、多规则单次合并请求
+        cfg.set(API_OPENAI_DECISIONS, "llm", "api_type")
+        cfg.set("https://api.openai.com/v1", "llm", "base_url")
+        cfg.set("gpt-6-luna", "llm", "model")
+        cfg.set(0.6, "llm", "decision_threshold")
+        dec_calls = []
+
+        def fake_decisions_post(url, headers=None, json=None, timeout=None):
+            dec_calls.append((url, json))
+            answers = []
+            for q in json.get("questions", []):
+                # q0 (r_intro) -> 0.72, q1 (r_creator) -> 0.88
+                prob = 0.72 if "自我介绍" in q["instructions"] else 0.88
+                answers.append({"type": "predicate", "name": q["name"], "probability": prob, "confidence": 0.9})
+            return FakeResp(200, {"model": json["model"], "answers": answers})
+
+        rule_creator = Rule.from_dict({
+            "id": "r_creator", "name": "创作者", "type": "llm",
+            "prompt": "是否是 VRChat 创作者", "min_bio_length": 0,
+        })
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_decisions_post):
+            res_dec = lm.match_rules([rule_intro, rule_creator], users)
+        # usr_short 只测 rule_creator (1次请求, 1个问题); usr_long 合并测 2 条规则 (1次请求, 2个问题)
+        check("OpenAI Decisions 按用户合并请求（共 2 次）", len(dec_calls) == 2, len(dec_calls))
+        check("OpenAI Decisions 端点为 /decisions", all(u.endswith("/decisions") for u, _ in dec_calls))
+        long_req = next(body for _, body in dec_calls if "LongUser" in body["input"])
+        short_req = next(body for _, body in dec_calls if "ShortUser" in body["input"])
+        check("OpenAI Decisions 长简介单次包含 2 个 predicate 问题",
+              len(long_req["questions"]) == 2 and all(q["type"] == "predicate" for q in long_req["questions"]))
+        check("OpenAI Decisions 短简介仅包含 1 个不限字数规则", len(short_req["questions"]) == 1)
+        check("OpenAI Decisions 概率 0.72 >= 0.6 命中且含百分比理由",
+              res_dec["r_intro"]["usr_long"]["match"] is True and "72%" in res_dec["r_intro"]["usr_long"]["reason"])
+        check("OpenAI Decisions 短简介在 r_intro 上本地跳过", res_dec["r_intro"]["usr_short"]["match"] is False)
+
+        # 提高阈值到 0.80：复用缓存中的 probability=0.72，无需再调 API，立即变为 False
+        cfg.set(0.80, "llm", "decision_threshold")
+        dec_calls.clear()
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_decisions_post):
+            res_dec_high = lm.match_rules([rule_intro, rule_creator], users)
+        check("调整决策阈值复用缓存不发新请求", len(dec_calls) == 0, len(dec_calls))
+        check("阈值提高至 0.80 后 0.72 变为不命中", res_dec_high["r_intro"]["usr_long"]["match"] is False)
+        check("阈值提高至 0.80 后 0.88 仍命中", res_dec_high["r_creator"]["usr_long"]["match"] is True)
+
+        # 6. TypeSafe System One API：payload 结构（state + questions dict with type=noul）与解析
+        cfg.set(API_TYPESAFE_SYSTEMONE, "llm", "api_type")
+        cfg.set("https://api.typesafe.ai/v1", "llm", "base_url")
+        cfg.set("jev-latest", "llm", "model")
+        cfg.set(0.5, "llm", "decision_threshold")
+        sys1_calls = []
+
+        def fake_systemone_post(url, headers=None, json=None, timeout=None):
+            sys1_calls.append((url, json))
+            answers = {}
+            for qk, qobj in json.get("questions", {}).items():
+                val = 0.91 if "自我介绍" in qobj["instructions"] else 0.35
+                answers[qk] = {"type": "noul", "noul": val}
+            return FakeResp(200, {"model": json["model"], "answers": answers})
+
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_systemone_post):
+            res_s1 = lm.match_rules([rule_intro, rule_creator], users)
+        check("TypeSafe System One 按用户合并请求（共 2 次）", len(sys1_calls) == 2, len(sys1_calls))
+        check("TypeSafe System One 端点为 /systemone", all(u.endswith("/systemone") for u, _ in sys1_calls))
+        s1_long = next(body for _, body in sys1_calls if "LongUser" in body["state"])
+        check("TypeSafe System One payload 使用 state 与 noul questions 字典",
+              isinstance(s1_long["questions"], dict)
+              and len(s1_long["questions"]) == 2
+              and all(v["type"] == "noul" for v in s1_long["questions"].values()))
+        check("TypeSafe System One noul 0.91 >= 0.5 命中",
+              res_s1["r_intro"]["usr_long"]["match"] is True and "91%" in res_s1["r_intro"]["usr_long"]["reason"])
+        check("TypeSafe System One noul 0.35 < 0.5 不命中", res_s1["r_creator"]["usr_long"]["match"] is False)
+
+        # 7. Matcher._run_llm_rules 端到端 + 提高 min_bio_length 自动清除旧命中
+        cfg.set([
+            {
+                "id": "r_intro", "name": "认真介绍", "type": "llm",
+                "prompt": "是否写了有意义的自我介绍", "min_bio_length": 20, "enabled": True,
+            },
+            {
+                "id": "r_creator", "name": "创作者", "type": "llm",
+                "prompt": "是否是 VRChat 创作者", "min_bio_length": 0, "enabled": True,
+            },
+        ], "rules")
+        matcher = Matcher(cfg, cache, api=None)
+        matcher._profiles = {
+            "usr_short": {"displayName": "ShortUser", "bio": "hi", "bioLinks": []},
+            "usr_long": {
+                "displayName": "LongUser",
+                "bio": "平时喜欢拍照片、做 VRChat 地图和玩独立游戏，周末晚上常在酒馆聊天，欢迎来认识新朋友！",
+                "bioLinks": ["https://example.com/long"],
+            },
+        }
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_systemone_post):
+            matcher._run_llm_rules()
+        check("Matcher 决策流水线命中长简介用户",
+              "usr_long" in matcher._matches
+              and any(r["id"] == "r_intro" for r in matcher._matches["usr_long"]["rules"]))
+        check("Matcher 决策流水线不命中短简介用户", "usr_short" not in matcher._matches)
+
+        # 把 min_bio_length 调高到 200 后重跑，旧命中自动移除且不触发新请求
+        cfg.rules[0]["min_bio_length"] = 200
+        sys1_calls.clear()
+        with patch.object(llm_matcher.requests, "post", side_effect=fake_systemone_post):
+            matcher._run_llm_rules()
+        check("提高 min_bio_length 后旧命中自动移除且不重调接口",
+              "usr_long" not in matcher._matches and len(sys1_calls) == 0,
+              repr((matcher._matches, len(sys1_calls))))
+
+        # 8. AI 控制台日志 & 连接测试诊断（成功 / 各类错误原因）
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf), patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(200, {
+                "model": "typesafe/jev",
+                "answers": {"ping": {"type": "noul", "noul": 0.94}},
+                "usage": {"prompt_tokens": 30, "completion_tokens": 0},
+            }),
+        ):
+            t_res = test_ai_connection(
+                API_TYPESAFE_SYSTEMONE,
+                "https://openrouter.ai/api/alpha/decisions",
+                "sk-or-test",
+                "typesafe/jev",
+            )
+        log_out = buf.getvalue()
+        check("测试 OpenRouter System One 成功并返回概率",
+              t_res["ok"] is True and "94%" in t_res["message"] and "typesafe/jev" in t_res["message"],
+              repr(t_res))
+        check("AI 请求在控制台输出 [AI API] 日志与耗时/token",
+              "[AI API]" in log_out and "https://openrouter.ai/api/alpha/decisions" in log_out
+              and "200 OK" in log_out and "tokens=30" in log_out,
+              repr(log_out))
+
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(200, {
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"content": "OK"}}],
+            }),
+        ):
+            t_chat = test_ai_connection(API_OPENAI_CHAT, "https://api.openai.com/v1", "sk-test", "gpt-4o-mini")
+        check("测试 Chat Completions 成功", t_chat["ok"] is True and "gpt-4o-mini" in t_chat["message"])
+
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(200, {
+                "model": "gpt-6-luna",
+                "answers": [{"type": "predicate", "name": "ping", "probability": 0.87}],
+            }),
+        ):
+            t_dec = test_ai_connection(API_OPENAI_DECISIONS, "https://api.openai.com/v1", "sk-test", "gpt-6-luna")
+        check("测试 OpenAI Decisions 成功", t_dec["ok"] is True and "87%" in t_dec["message"])
+
+        def _expect_err(fn, substr, label):
+            try:
+                fn()
+                check(label, False, "未抛出异常")
+            except RuntimeError as exc:
+                check(label, substr in str(exc), str(exc))
+
+        _expect_err(
+            lambda: test_ai_connection(API_OPENAI_CHAT, "https://api.openai.com/v1", "", "gpt-4o-mini"),
+            "API Key", "测试缺 API Key 返回明确提示",
+        )
+        _expect_err(
+            lambda: test_ai_connection(API_OPENAI_CHAT, "api.openai.com/v1", "sk-test", "gpt-4o-mini"),
+            "http://", "测试无效 base_url 返回明确提示",
+        )
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(401, {"error": {"message": "Invalid API key provided"}}),
+        ):
+            _expect_err(
+                lambda: test_ai_connection(API_OPENAI_CHAT, "https://api.openai.com/v1", "sk-bad", "gpt-4o-mini"),
+                "Invalid API key provided", "测试 401 展示服务端错误原因",
+            )
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(404, {"error": {"message": "Model not found"}}),
+        ):
+            _expect_err(
+                lambda: test_ai_connection(API_OPENAI_DECISIONS, "https://api.openai.com/v1", "sk-test", "bad-model"),
+                "404", "测试 404 展示端点与错误原因",
+            )
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(400, {"error": {"message": "Unknown field input"}}),
+        ):
+            _expect_err(
+                lambda: test_ai_connection(API_OPENAI_DECISIONS, "https://openrouter.ai/api/alpha/decisions", "sk-test", "typesafe/jev"),
+                "Unknown field input", "测试 400 展示协议不匹配错误原因",
+            )
+        with patch.object(
+            llm_matcher.requests, "post",
+            return_value=FakeResp(200, {"unexpected": True}),
+        ):
+            _expect_err(
+                lambda: test_ai_connection(API_TYPESAFE_SYSTEMONE, "https://api.typesafe.ai/v1", "sk-test", "jev-latest"),
+                "TypeSafe System One", "测试响应格式不符展示协议原因",
+            )
+        with patch.object(
+            llm_matcher.requests, "post",
+            side_effect=llm_matcher.requests.Timeout("timed out"),
+        ):
+            _expect_err(
+                lambda: test_ai_connection(API_OPENAI_CHAT, "https://api.openai.com/v1", "sk-test", "gpt-4o-mini", timeout=5),
+                "超时", "测试连接超时展示明确原因",
+            )
+
+        # 9. UI 校验：RadarSettingsTab 切换接口类型、测试按钮 & RuleEditor 编辑 min_bio_length
+        root = tk.Tk()
+        root.withdraw()
+        root._disable_network_checks = True
+        root._disable_usage_tracking = True
+        try:
+            theme.init_scaling(root)
+            theme.apply_dark_style(root)
+            cfg_ui = config_mod.Config(os.path.join(tmpdir, "ui", "cfg_ui.json"), initial_language="zh")
+            cache_ui = CacheStore(":memory:")
+            m_ui = Matcher(cfg_ui, cache_ui, api=None)
+            osc_ui = PresenceOSC()
+            pe_ui = PresenceEngine(cfg_ui, osc_ui, matcher=m_ui, api=None, demo_mode=True)
+            win = MainWindow(root, cfg_ui, m_ui, apply_hooks=[], presence_engine=pe_ui)
+            win.top.geometry("820x640+30000+30000")
+            root.update()
+
+            rs = win.radar_settings_tab
+            # 切到 TypeSafe System One：默认 url 和 model 自动切换，隐藏 batch_size，显示 decision_threshold
+            rs._llm_api_var.set(rs._llm_api_type_to_label[API_TYPESAFE_SYSTEMONE])
+            rs._on_llm_api_type_changed()
+            root.update()
+            check("UI 切到 TypeSafe 自动更新 api_type", cfg_ui.get("llm", "api_type") == API_TYPESAFE_SYSTEMONE)
+            check("UI 切到 TypeSafe 自动更新默认 base_url", cfg_ui.get("llm", "base_url") == "https://api.typesafe.ai/v1")
+            check("UI 切到 TypeSafe 自动更新默认 model", cfg_ui.get("llm", "model") == "jev-latest")
+            check("UI 决策模式隐藏 batch_size、显示阈值",
+                  not rs._llm_batch_entry.winfo_manager() and bool(rs._llm_thresh_wrap.winfo_manager()))
+
+            # 自定义 base_url 后切到 OpenAI Decisions：保留自定义 base_url，自动切 model 为 gpt-6-luna
+            rs.vars[("llm", "base_url")].set("https://my-gateway.example.com/v1")
+            rs._llm_api_var.set(rs._llm_api_type_to_label[API_OPENAI_DECISIONS])
+            rs._on_llm_api_type_changed()
+            root.update()
+            check("UI 切换 API 类型保留自定义 base_url",
+                  cfg_ui.get("llm", "base_url") == "https://my-gateway.example.com/v1")
+            check("UI 切到 OpenAI Decisions 自动更新默认 model", cfg_ui.get("llm", "model") == "gpt-6-luna")
+
+            # 切回 Chat：恢复显示 batch_size、隐藏阈值
+            rs._llm_api_var.set(rs._llm_api_type_to_label[API_OPENAI_CHAT])
+            rs._on_llm_api_type_changed()
+            root.update()
+            check("UI 切回 Chat 显示 batch_size、隐藏阈值",
+                  bool(rs._llm_batch_entry.winfo_manager()) and not rs._llm_thresh_wrap.winfo_manager())
+
+            # 点击测试按钮（未填 api_key）：界面显示明确错误原因
+            rs._test_llm()
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                root.update()
+                if "API Key" in rs.llm_test_result.cget("text"):
+                    break
+                time.sleep(0.02)
+            check("UI 测试按钮可显示错误原因", "API Key" in rs.llm_test_result.cget("text"),
+                  repr(rs.llm_test_result.cget("text")))
+
+            # RuleEditor 摘要展示字数下限
+            mb_rule = next(r for r in cfg_ui.rules if r["id"] == "example-meaningful-bio")
+            check("规则列表摘要显示字数下限前缀", "30" in rule_summary(mb_rule), rule_summary(mb_rule))
+
+            win.top.destroy()
+            cache_ui.close()
+        finally:
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+        cache.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     from unittest.mock import patch
     import i18n
@@ -4327,6 +4728,7 @@ def run():
         test_cache_retention_and_fetch_priority()
         test_encounter_tracking()
         test_extract_json()
+        test_decision_apis_and_bio_length()
         test_config_backup()
         test_rule_profiles()
         test_data_dir_properties()

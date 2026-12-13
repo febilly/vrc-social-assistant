@@ -62,6 +62,11 @@ def format_rule_display_name(name_template, count):
     return text
 
 
+def bio_effective_length(bio):
+    """统计简介有效字数（去除所有空白字符后的长度，避免纯空行/空格绕过字数筛选）。"""
+    return len(re.sub(r"\s+", "", str(bio or "")))
+
+
 def _valid_color(value):
     """只接受 #rrggbb 形式的颜色，其他一律清空（回退自动取色）。"""
     m = re.fullmatch(r"#([0-9a-fA-F]{6})", str(value or "").strip())
@@ -78,6 +83,7 @@ class Rule:
     pattern: str = ""
     fields: list = field(default_factory=lambda: ["bio"])
     prompt: str = ""           # 仅 llm 类型
+    min_bio_length: int = 0    # 仅 llm 类型：简介最少有效字数（0 = 不限；低于此值直接本地跳过，不调 AI）
     color: str = ""            # 悬浮窗标签颜色（#rrggbb）；空 = 按名字自动取色
     enabled: bool = True
     # exclude 类型：命中任一所选条件的玩家从悬浮窗结果中剔除
@@ -123,10 +129,14 @@ class Rule:
 
         known_keys = {
             "id", "name", "type", "keywords", "mode", "pattern", "fields",
-            "prompt", "color", "enabled", "exclude_self", "exclude_friends",
+            "prompt", "min_bio_length", "color", "enabled", "exclude_self", "exclude_friends",
             "users", "operator", "count", "limit_users", "languages", "display",
         }
         extra = {k: v for k, v in data.items() if k not in known_keys}
+        try:
+            min_bio_length = max(0, int(data.get("min_bio_length", 0) or 0))
+        except (TypeError, ValueError):
+            min_bio_length = 0
 
         rule = cls(
             id=str(data.get("id") or ""),
@@ -137,6 +147,7 @@ class Rule:
             pattern=str(data.get("pattern") or ""),
             fields=[str(f) for f in (data.get("fields") or ["bio"]) if str(f) in ALL_FIELDS],
             prompt=str(data.get("prompt") or ""),
+            min_bio_length=min_bio_length,
             color=_valid_color(data.get("color")),
             enabled=bool(data.get("enabled", True)),
             exclude_self=bool(data.get("exclude_self", False)),
@@ -162,7 +173,8 @@ class Rule:
         d = {
             "id": self.id, "name": self.name, "type": self.type,
             "keywords": self.keywords, "mode": self.mode, "pattern": self.pattern,
-            "fields": self.fields, "prompt": self.prompt, "color": self.color,
+            "fields": self.fields, "prompt": self.prompt, "min_bio_length": self.min_bio_length,
+            "color": self.color,
             "enabled": self.enabled,
             "exclude_self": self.exclude_self, "exclude_friends": self.exclude_friends,
             "users": self.users, "operator": self.operator, "count": self.count,
@@ -360,7 +372,8 @@ def rule_signature(rule):
         "name": rule.name, "type": rule.type,
         "keywords": sorted(rule.keywords), "mode": rule.mode,
         "pattern": rule.pattern, "fields": sorted(rule.fields),
-        "prompt": rule.prompt, "color": rule.color,
+        "prompt": rule.prompt, "min_bio_length": getattr(rule, "min_bio_length", 0),
+        "color": rule.color,
         "exclude_self": rule.exclude_self, "exclude_friends": rule.exclude_friends,
         "users": sorted(u.get("user_id", "") for u in rule.users),
         "operator": rule.operator, "count": rule.count,

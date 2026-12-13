@@ -268,6 +268,7 @@ class Matcher:
     def reload_settings(self):
         self.debounce = float(self.config.get("scan", "debounce_seconds", default=3.0) or 3.0)
         self.profile_cache_hours = float(self.config.get("api", "profile_cache_hours", default=4) or 4)
+        self._llm_warned = False
         new_radar = bool(self.config.get("radar", "enabled", default=True))
         was_radar = self.radar_enabled
         self.radar_enabled = new_radar
@@ -859,6 +860,23 @@ class Matcher:
             other_rules = [r for r in entry.get("rules", []) if r.get("type") in (KEYWORD, REGEX, LANGUAGE, MUTUAL, LLM, EXCLUDE)]
             self._update_entry(uid, entry, other_rules + plugin_hits)
 
+    def _apply_llm_rule_results(self, rule, results, profiles):
+        for uid, res in results.items():
+            profile = profiles.get(uid)
+            with self._lock:
+                entry = self._matches.get(uid) or self._new_entry(uid, profile or {})
+            hit_rules = [r for r in entry["rules"] if r["id"] != rule.id]
+            if res.get("match"):
+                reason = res.get("reason", "")
+                hit_rules.append({
+                    "id": rule.id, "name": rule.name, "type": LLM,
+                    "reason": reason, "color": rule.color,
+                    "label": rules_mod.chip_label(rule, reason=reason),
+                    "action": {"type": "detail"},
+                })
+            self._update_entry(uid, entry, hit_rules)
+        self._emit_matches()
+
     def _run_llm_rules(self):
         llm_rules = self._enabled_rules(LLM)
         if not llm_rules:
@@ -879,6 +897,32 @@ class Matcher:
         if not users:
             return
 
+        # 决策模型支持单次请求并行评估多条规则，多条 AI 规则开启时按用户合并请求以省 token 与延迟
+        if getattr(self.llm, "is_decision_api", False) and len(llm_rules) > 1 and hasattr(self.llm, "match_rules"):
+            rule_count = len(llm_rules)
+            self._status_i18n("matcher.llm_decision_running", count=rule_count)
+            try:
+                all_results = self.llm.match_rules(
+                    llm_rules, users,
+                    progress=lambda done, total: self._status_i18n(
+                        "matcher.llm_decision_progress", count=rule_count, done=done, total=total),
+                )
+            except LLMNotConfigured:
+                if not self._llm_warned:
+                    self._llm_warned = True
+                    self._status_i18n("matcher.llm_no_key", level="warn")
+                return
+            except Exception as exc:
+                self._status_i18n(
+                    "matcher.llm_failed", level="warn",
+                    name=i18n.list_sep().join(r.name for r in llm_rules),
+                    err=getattr(exc, "i18n_spec", None) or str(exc),
+                )
+                return
+            for rule in llm_rules:
+                self._apply_llm_rule_results(rule, all_results.get(rule.id, {}), profiles)
+            return
+
         for rule in llm_rules:
             self._status_i18n("matcher.llm_running", name=rule.name)
             try:
@@ -896,21 +940,7 @@ class Matcher:
                 self._status_i18n("matcher.llm_failed", level="warn", name=rule.name, err=getattr(exc, "i18n_spec", None) or str(exc))
                 continue
 
-            for uid, res in results.items():
-                profile = profiles.get(uid)
-                with self._lock:
-                    entry = self._matches.get(uid) or self._new_entry(uid, profile or {})
-                hit_rules = [r for r in entry["rules"] if r["id"] != rule.id]
-                if res.get("match"):
-                    reason = res.get("reason", "")
-                    hit_rules.append({
-                        "id": rule.id, "name": rule.name, "type": LLM,
-                        "reason": reason, "color": rule.color,
-                        "label": rules_mod.chip_label(rule, reason=reason),
-                        "action": {"type": "detail"},
-                    })
-                self._update_entry(uid, entry, hit_rules)
-            self._emit_matches()
+            self._apply_llm_rule_results(rule, results, profiles)
 
     # ---- 排除规则 ----
 

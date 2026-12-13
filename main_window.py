@@ -36,6 +36,10 @@ from rules import (ALL_FIELDS, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE, R
                    OPERATOR_DISPLAY, load_rules_payload, rule_signature, rules_payload,
                    DISPLAY_NAME, DISPLAY_HITS, DISPLAY_NAME_HITS, DISPLAY_MODES, DISPLAY_TYPES,
                    chip_label, display_hits)
+from llm_matcher import (
+    API_OPENAI_CHAT, API_OPENAI_DECISIONS, API_TYPESAFE_SYSTEMONE,
+    API_DEFAULTS, DECISION_API_TYPES, normalize_api_type,
+)
 from overlay import (short_text, chip_text, chip_lines_setting,
                      CHIPS_PER_LINE, MAX_CHIP_LINES)
 
@@ -131,6 +135,7 @@ FLOAT_KEYS = {
     ("scan", "debounce_seconds"),
     ("api", "profile_cache_hours"),
     ("presence", "voice_threshold"),
+    ("llm", "decision_threshold"),
 }
 APPLY_DEBOUNCE_MS = 500
 WRITEBACK_DEBOUNCE_MS = 300
@@ -220,7 +225,15 @@ def rule_summary(rule):
     if rtype == REGEX:
         return _single_line(rule.get("pattern") or "")
     if rtype == LLM:
-        return _single_line(rule.get("prompt") or "")
+        prompt_txt = _single_line(rule.get("prompt") or "")
+        try:
+            min_len = max(0, int(rule.get("min_bio_length", 0) or 0))
+        except (TypeError, ValueError):
+            min_len = 0
+        if min_len > 0:
+            prefix = t("rule_editor.summary.llm_min_len", n=min_len)
+            return "%s %s" % (prefix, prompt_txt) if prompt_txt else prefix
+        return prompt_txt
     if rtype == EXCLUDE:
         parts = []
         if rule.get("exclude_self"):
@@ -1699,7 +1712,7 @@ class RuleEditor(ttk.Frame):
             KEYWORD: {"name": t("rule_editor.new.keyword"), "keywords": [], "mode": "any", "fields": ["bio"]},
             REGEX: {"name": t("rule_editor.new.regex"), "pattern": "", "fields": ["bio", "bioLinks"]},
             LANGUAGE: {"name": t("rule_editor.new.language"), "languages": [], "mode": "any"},
-            LLM: {"name": t("rule_editor.new.llm"), "prompt": ""},
+            LLM: {"name": t("rule_editor.new.llm"), "prompt": "", "min_bio_length": 0},
             EXCLUDE: {"name": t("rule_editor.new.exclude"), "exclude_self": True, "exclude_friends": False,
                       "users": []},
             MUTUAL: {"name": t("rule_editor.new.mutual"), "operator": ">=", "count": 5,
@@ -1998,6 +2011,29 @@ class RuleEditor(ttk.Frame):
                 queue()
 
             prompt_text.bind("<<Modified>>", on_prompt_modified)
+            row += 1
+
+            ttk.Label(form, text=t("rule_editor.label.min_bio_length")).grid(
+                row=row, column=0, sticky="e", padx=(0, 6), pady=4
+            )
+            min_len_row = ttk.Frame(form)
+            min_len_row.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
+            try:
+                init_min_len = max(0, int(rule.get("min_bio_length", 0) or 0))
+            except (TypeError, ValueError):
+                init_min_len = 0
+            min_bio_len_var = tk.StringVar(value=str(init_min_len))
+            ttk.Entry(min_len_row, textvariable=min_bio_len_var, width=8).pack(side="left")
+            unit_txt = t("rule_editor.llm.min_len_unit")
+            if unit_txt:
+                ttk.Label(min_len_row, text=unit_txt).pack(side="left", padx=(4, 0))
+            min_bio_len_var.trace_add("write", lambda *_: queue())
+            row += 1
+            min_len_hint = ttk.Label(
+                form, text=t("rule_editor.llm.min_len_hint"), style="Dim.TLabel", justify="left"
+            )
+            min_len_hint.grid(row=row, column=1, columnspan=3, sticky="we", pady=(0, 4))
+            theme.bind_wraplength(min_len_hint, form, pad=130)
             row += 1
         elif rule.get("type") == EXCLUDE:
             self_var = tk.BooleanVar(value=rule.get("exclude_self", False))
@@ -2525,11 +2561,29 @@ class RuleEditor(ttk.Frame):
                 current["fields"] = self._chosen_fields(field_vars)
             elif rule.get("type") == LLM:
                 p = prompt_text.get("1.0", "end").strip()
+                raw_min = min_bio_len_var.get().strip()
+                bad_min = False
+                if not raw_min:
+                    current["min_bio_length"] = 0
+                else:
+                    try:
+                        parsed_min = int(raw_min)
+                        if parsed_min < 0:
+                            raise ValueError("negative")
+                        current["min_bio_length"] = parsed_min
+                    except ValueError:
+                        bad_min = True
                 if p:
                     current["prompt"] = p
-                    err_label.config(text="")
-                else:
+                if not p:
                     err_label.config(text=t("rule_editor.err.no_prompt"), foreground=WARN)
+                elif bad_min:
+                    err_label.config(
+                        text=t("rule_editor.err.invalid_min_bio_len", n=current.get("min_bio_length", 0)),
+                        foreground=WARN,
+                    )
+                else:
+                    err_label.config(text="")
             elif rule.get("type") == EXCLUDE:
                 current["exclude_self"] = bool(self_var.get())
                 current["exclude_friends"] = bool(friends_var.get())
@@ -2784,6 +2838,7 @@ class _BaseSettingsTab(ttk.Frame):
         ("api", "requests_per_second"): "settings.key.requests_per_second",
         ("scan", "debounce_seconds"): "settings.key.debounce_seconds",
         ("presence", "voice_threshold"): "settings.key.voice_threshold",
+        ("llm", "decision_threshold"): "settings.key.decision_threshold",
     }
 
     def __init__(self, parent, config, matcher, apply_hooks):
@@ -2835,7 +2890,7 @@ class _BaseSettingsTab(ttk.Frame):
             except ValueError:
                 self._hint(t("settings.err.float", label=self._key_label(key)), WARN)
                 return
-            if key == ("presence", "voice_threshold"):
+            if key in (("presence", "voice_threshold"), ("llm", "decision_threshold")):
                 value = max(0.0, min(1.0, value))
         else:
             value = raw
@@ -2923,15 +2978,190 @@ class RadarSettingsTab(_BaseSettingsTab):
         self._apply_now()
         self._hint(t("settings.applied"), OK)
 
+    LLM_API_TYPE_OPTIONS = (
+        (API_OPENAI_CHAT, "settings.radar.llm_api_chat", "settings.radar.llm_api_hint_chat"),
+        (API_OPENAI_DECISIONS, "settings.radar.llm_api_openai_decisions", "settings.radar.llm_api_hint_openai_decisions"),
+        (API_TYPESAFE_SYSTEMONE, "settings.radar.llm_api_typesafe_systemone", "settings.radar.llm_api_hint_typesafe_systemone"),
+    )
+
     def _llm_section(self, page, r):
         box = self._section(page, r, t("settings.radar.sec_llm"))
-        self._add_row(box, 0, "base_url", ("llm", "base_url"))
-        self._add_row(box, 1, "api_key", ("llm", "api_key"), show="*")
-        self._add_row(box, 2, "model", ("llm", "model"), width=20)
-        self._add_row(box, 3, t("settings.radar.llm_batch"), ("llm", "batch_size"), width=8)
-        self._add_row(box, 4, t("settings.radar.llm_conc"), ("llm", "concurrency"), width=8)
-        self._add_row(box, 5, t("settings.radar.llm_cache_max"),
+        self._llm_api_label_to_type = {}
+        self._llm_api_type_to_label = {}
+        self._llm_api_type_to_hint = {}
+        combo_values = []
+        for api_type, lbl_key, hint_key in self.LLM_API_TYPE_OPTIONS:
+            lbl = t(lbl_key)
+            combo_values.append(lbl)
+            self._llm_api_label_to_type[lbl] = api_type
+            self._llm_api_type_to_label[api_type] = lbl
+            self._llm_api_type_to_hint[api_type] = t(hint_key)
+
+        cur_type = normalize_api_type(self.config.get("llm", "api_type", default=API_OPENAI_CHAT))
+        ttk.Label(box, text=t("settings.radar.llm_api_type")).grid(
+            row=0, column=0, sticky="e", padx=(0, 8), pady=3
+        )
+        self._llm_api_var = tk.StringVar(value=self._llm_api_type_to_label[cur_type])
+        self._llm_api_combo = ttk.Combobox(
+            box, textvariable=self._llm_api_var, values=combo_values, state="readonly", width=34
+        )
+        self._llm_api_combo.grid(row=0, column=1, sticky="we", pady=3)
+        self._llm_api_combo.bind("<<ComboboxSelected>>", self._on_llm_api_type_changed)
+
+        self._llm_api_hint = ttk.Label(box, text="", style="Dim.TLabel", justify="left")
+        self._llm_api_hint.grid(row=1, column=1, sticky="we", pady=(0, 4))
+        theme.bind_wraplength(self._llm_api_hint, box, pad=140)
+
+        self._add_row(box, 2, "base_url", ("llm", "base_url"))
+        self._add_row(box, 3, "api_key", ("llm", "api_key"), show="*")
+        self._add_row(box, 4, "model", ("llm", "model"), width=20)
+
+        self._llm_batch_lbl = ttk.Label(box, text=t("settings.radar.llm_batch"))
+        self._llm_batch_lbl.grid(row=5, column=0, sticky="e", padx=(0, 8), pady=3)
+        batch_var = tk.StringVar(value=str(self.config.get("llm", "batch_size", default=10) or ""))
+        self._llm_batch_entry = ttk.Entry(box, textvariable=batch_var, width=8)
+        self._llm_batch_entry.grid(row=5, column=1, sticky="we", pady=3)
+        self.vars[("llm", "batch_size")] = batch_var
+        batch_var.trace_add("write", lambda *_: self._on_var(("llm", "batch_size")))
+
+        self._llm_thresh_lbl = ttk.Label(box, text=t("settings.radar.llm_threshold"))
+        self._llm_thresh_lbl.grid(row=6, column=0, sticky="e", padx=(0, 8), pady=3)
+        self._llm_thresh_wrap = ttk.Frame(box)
+        self._llm_thresh_wrap.grid(row=6, column=1, sticky="we", pady=3)
+        thresh_val = self.config.get("llm", "decision_threshold", default=0.5)
+        thresh_var = tk.StringVar(value=str(0.5 if thresh_val is None else thresh_val))
+        ttk.Entry(self._llm_thresh_wrap, textvariable=thresh_var, width=8).pack(side="left")
+        thresh_hint = ttk.Label(
+            self._llm_thresh_wrap, text=t("settings.radar.llm_threshold_hint"),
+            style="Dim.TLabel", justify="left",
+        )
+        thresh_hint.pack(side="left", padx=(8, 0), fill="x", expand=True)
+        theme.bind_wraplength(thresh_hint, self._llm_thresh_wrap, pad=90)
+        self.vars[("llm", "decision_threshold")] = thresh_var
+        thresh_var.trace_add("write", lambda *_: self._on_var(("llm", "decision_threshold")))
+
+        self._add_row(box, 7, t("settings.radar.llm_conc"), ("llm", "concurrency"), width=8)
+        self._add_row(box, 8, t("settings.radar.llm_cache_max"),
                       ("llm", "result_cache_max"), width=8)
+
+        self._llm_test_seq = 0
+        self.llm_test_result = ttk.Label(box, text="", justify="left")
+        self.llm_test_result.grid(row=9, column=1, sticky="we", pady=(4, 0))
+        theme.bind_wraplength(self.llm_test_result, box, pad=160)
+        self._llm_test_btn = btn(box, t("settings.radar.test_llm"), self._test_llm)
+        self._llm_test_btn.grid(row=9, column=0, sticky="e", padx=(0, 8), pady=(4, 0))
+
+        self._sync_llm_api_widgets(cur_type)
+
+    def _test_llm(self):
+        from llm_matcher import test_ai_connection
+
+        self._llm_test_seq += 1
+        seq = self._llm_test_seq
+        api_type = self._llm_api_label_to_type.get(self._llm_api_var.get(), API_OPENAI_CHAT)
+        base_url = self.vars[("llm", "base_url")].get().strip()
+        api_key = self.vars[("llm", "api_key")].get().strip()
+        model = self.vars[("llm", "model")].get().strip()
+        timeout = int(self.config.get("llm", "timeout_seconds", default=20) or 20)
+        self.llm_test_result.config(text=t("settings.general.testing"), foreground=FG_DIM)
+
+        def finish(text, color):
+            if seq != self._llm_test_seq:
+                return
+            try:
+                if self.llm_test_result.winfo_exists():
+                    self.llm_test_result.config(text=text, foreground=color)
+            except tk.TclError:
+                pass
+
+        result_q = queue.Queue()
+
+        def work():
+            try:
+                res = test_ai_connection(
+                    api_type=api_type,
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    timeout=min(timeout, 30),
+                )
+                result_q.put((res["message"], OK))
+            except Exception as exc:
+                result_q.put((str(exc), ERR))
+
+        def poll():
+            if seq != self._llm_test_seq:
+                return
+            try:
+                text, color = result_q.get_nowait()
+            except queue.Empty:
+                try:
+                    if self.llm_test_result.winfo_exists():
+                        self.after(40, poll)
+                except tk.TclError:
+                    pass
+                return
+            finish(text, color)
+
+        threading.Thread(target=work, daemon=True, name="AITest").start()
+        self.after(40, poll)
+
+    def _sync_llm_api_widgets(self, api_type):
+        atype = normalize_api_type(api_type)
+        self._llm_api_hint.config(text=self._llm_api_type_to_hint.get(atype, ""))
+        if atype in DECISION_API_TYPES:
+            self._llm_batch_lbl.grid_remove()
+            self._llm_batch_entry.grid_remove()
+            self._llm_thresh_lbl.grid()
+            self._llm_thresh_wrap.grid()
+        else:
+            self._llm_thresh_lbl.grid_remove()
+            self._llm_thresh_wrap.grid_remove()
+            self._llm_batch_lbl.grid()
+            self._llm_batch_entry.grid()
+
+    def _on_llm_api_type_changed(self, _=None):
+        if self._loading:
+            return
+        new_type = self._llm_api_label_to_type.get(self._llm_api_var.get(), API_OPENAI_CHAT)
+        known_urls = {d["base_url"].rstrip("/") for d in API_DEFAULTS.values()}
+        known_models = {d["model"] for d in API_DEFAULTS.values()}
+
+        self.config.set(new_type, "llm", "api_type", defer=True)
+        self._loading = True
+        try:
+            url_var = self.vars.get(("llm", "base_url"))
+            if url_var is not None:
+                cur_url = url_var.get().strip().rstrip("/")
+                if not cur_url or cur_url in known_urls:
+                    new_url = API_DEFAULTS[new_type]["base_url"]
+                    url_var.set(new_url)
+                    self.config.set(new_url, "llm", "base_url", defer=True)
+            model_var = self.vars.get(("llm", "model"))
+            if model_var is not None:
+                cur_model = model_var.get().strip()
+                if not cur_model or cur_model in known_models:
+                    new_model = API_DEFAULTS[new_type]["model"]
+                    model_var.set(new_model)
+                    self.config.set(new_model, "llm", "model", defer=True)
+        finally:
+            self._loading = False
+
+        self._sync_llm_api_widgets(new_type)
+        self._schedule_apply()
+        self._hint(t("settings.applied"))
+
+    def refresh(self):
+        super().refresh()
+        cur_type = normalize_api_type(self.config.get("llm", "api_type", default=API_OPENAI_CHAT))
+        self._loading = True
+        try:
+            if hasattr(self, "_llm_api_var"):
+                self._llm_api_var.set(self._llm_api_type_to_label.get(cur_type, ""))
+        finally:
+            self._loading = False
+        if hasattr(self, "_llm_api_hint"):
+            self._sync_llm_api_widgets(cur_type)
 
     def _scan_section(self, page, r):
         box = self._section(page, r, t("settings.radar.sec_scan"))
